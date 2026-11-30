@@ -1,0 +1,18 @@
+# Configuration de départ CircleCI (diapo 23) : un seul job qui affiche un message.
+# Elle prouve que la connexion GitHub -> CircleCI fonctionne, sans encore rien tester.
+version: 2.1
+
+jobs:
+  say-hello:
+    docker:
+      - image: cimg/base:current
+    steps:
+      - checkout
+      - run:
+          name: "Say hello"
+          command: "echo Hello, World!"
+
+workflows:
+  say-hello-workflow:
+    jobs:
+      - say-hello
