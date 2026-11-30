@@ -1,18 +1,116 @@
-# Configuration de départ CircleCI (diapo 23) : un seul job qui affiche un message.
-# Elle prouve que la connexion GitHub -> CircleCI fonctionne, sans encore rien tester.
+# =====================================================================
+#  Pipeline CI/CD CircleCI – SEG2505 Laboratoire 10
+#  Application Android (Java, Gradle) : Lab10CICD
+#
+#  Workflow « ci-cd » :
+#     verifier (lint + tests unitaires)  ──►  construire (APK debug + release)
+#                                                    │
+#                                                    ▼  (branche main seulement)
+#                                               livrer (publication de l'APK)
+# =====================================================================
 version: 2.1
 
-jobs:
-  say-hello:
+# ---------------------------------------------------------------------
+# Exécuteur : image Docker officielle CircleCI pour Android
+# (contient le SDK Android, Java 17/21 et Gradle)
+# ---------------------------------------------------------------------
+executors:
+  android:
     docker:
-      - image: cimg/base:current
+      - image: cimg/android:2026.11
+    resource_class: medium
+    environment:
+      # Limiter la mémoire de Gradle pour respecter les 4 Go du conteneur
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g
+
+# ---------------------------------------------------------------------
+# Commandes réutilisables (évite de répéter le cache dans chaque job)
+# ---------------------------------------------------------------------
+commands:
+  restaurer-cache-gradle:
+    steps:
+      - restore_cache:
+          keys:
+            - gradle-v1-{{ checksum "gradle/libs.versions.toml" }}-{{ checksum "app/build.gradle.kts" }}
+            - gradle-v1-
+  sauver-cache-gradle:
+    steps:
+      - save_cache:
+          key: gradle-v1-{{ checksum "gradle/libs.versions.toml" }}-{{ checksum "app/build.gradle.kts" }}
+          paths:
+            - ~/.gradle/caches
+            - ~/.gradle/wrapper
+
+jobs:
+  # 1) CI : analyse statique + tests unitaires
+  verifier:
+    executor: android
     steps:
       - checkout
       - run:
-          name: "Say hello"
-          command: "echo Hello, World!"
+          name: Rendre gradlew exécutable
+          command: chmod +x gradlew
+      - restaurer-cache-gradle
+      - run:
+          name: Analyse statique (Android Lint)
+          command: ./gradlew lintDebug
+      - run:
+          name: Tests unitaires (JUnit)
+          command: ./gradlew testDebugUnitTest
+      - sauver-cache-gradle
+      - store_test_results:
+          path: app/build/test-results
+      - store_artifacts:
+          path: app/build/reports
+          destination: rapports
+
+  # 2) CI : reconstruction de l'APK
+  construire:
+    executor: android
+    steps:
+      - checkout
+      - run: chmod +x gradlew
+      - restaurer-cache-gradle
+      - run:
+          name: Construire les APK debug et release
+          command: ./gradlew assembleDebug assembleRelease
+      - store_artifacts:
+          path: app/build/outputs/apk
+          destination: apk
+      - persist_to_workspace:
+          root: app/build/outputs
+          paths:
+            - apk
+
+  # 3) CD : livraison continue d'une version prête à être déployée
+  livrer:
+    executor: android
+    steps:
+      - attach_workspace:
+          at: /tmp/sortie
+      - run:
+          name: Préparer le paquet livrable (APK nommé + empreinte SHA-256)
+          command: |
+            mkdir -p /tmp/livraison
+            VERSION="1.0-build${CIRCLE_BUILD_NUM}-${CIRCLE_SHA1:0:7}"
+            cp /tmp/sortie/apk/debug/app-debug.apk "/tmp/livraison/Lab10CICD-${VERSION}.apk"
+            cd /tmp/livraison && sha256sum *.apk > SHA256SUMS.txt
+            echo "Version livrée : ${VERSION}" | tee VERSION.txt
+            ls -l /tmp/livraison
+      - store_artifacts:
+          path: /tmp/livraison
+          destination: livraison
 
 workflows:
-  say-hello-workflow:
+  ci-cd:
     jobs:
-      - say-hello
+      - verifier
+      - construire:
+          requires:
+            - verifier
+      - livrer:
+          requires:
+            - construire
+          filters:
+            branches:
+              only: main
